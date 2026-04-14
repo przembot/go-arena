@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Go Arena</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #1a1a2e; color: #eee; font-family: sans-serif; overflow: hidden; cursor: crosshair; }
+
+    #lobby {
+      position: fixed; inset: 0;
+      display: flex; align-items: center; justify-content: center;
+      background: #1a1a2e;
+      z-index: 10;
+      cursor: default;
+    }
+    #lobby-box {
+      background: #16213e;
+      border: 1px solid #0f3460;
+      border-radius: 12px;
+      padding: 2rem 2.5rem;
+      display: flex; flex-direction: column; gap: 1rem;
+      min-width: 280px;
+    }
+    #lobby-box h1 { font-size: 1.6rem; text-align: center; color: #f9c74f; }
+    #lobby-box p  { font-size: 0.8rem; color: #888; text-align: center; line-height: 1.5; }
+    #name-input {
+      padding: 0.5rem 0.75rem;
+      border-radius: 6px; border: 1px solid #0f3460;
+      background: #0f3460; color: #eee;
+      font-size: 1rem; outline: none;
+    }
+    #name-input:focus { border-color: #f9c74f; }
+    #join-btn {
+      padding: 0.6rem;
+      background: #f9c74f; color: #1a1a2e;
+      border: none; border-radius: 6px;
+      font-size: 1rem; font-weight: bold;
+      cursor: pointer;
+    }
+    #join-btn:hover { background: #f8961e; }
+
+    canvas { display: block; }
+
+    #hud {
+      position: fixed; top: 12px; right: 16px;
+      color: #aaa; font-size: 0.85rem;
+      pointer-events: none;
+    }
+    #notifications {
+      position: fixed; bottom: 16px; left: 16px;
+      display: flex; flex-direction: column; gap: 4px;
+      pointer-events: none;
+    }
+    .notif {
+      background: rgba(0,0,0,0.55);
+      padding: 4px 10px; border-radius: 4px;
+      font-size: 0.8rem; color: #ccc;
+      animation: fadeout 3s forwards;
+    }
+    @keyframes fadeout {
+      0%   { opacity: 1; }
+      70%  { opacity: 1; }
+      100% { opacity: 0; }
+    }
+  </style>
+</head>
+<body>
+
+<div id="lobby">
+  <div id="lobby-box">
+    <h1>Go Arena</h1>
+    <p>Mouse — celowanie<br>W — do przodu &nbsp; S — do tyłu (szybciej)<br>A — strafe lewo &nbsp; D — strafe prawo</p>
+    <input id="name-input" type="text" maxlength="20" placeholder="Twój nick…" autofocus />
+    <button id="join-btn">Dołącz</button>
+  </div>
+</div>
+
+<canvas id="canvas"></canvas>
+<div id="hud">Graczy: <span id="player-count">0</span></div>
+<div id="notifications"></div>
+
+<script>
+// Game constants — populated from /config before game starts.
+let ARENA_W = 0, ARENA_H = 0, PLAYER_SIZE = 0, TICK_MS = 50;
+const INTERP_DELAY = 100; // ms behind server time for interpolation
+const BACK_MULT = 1.3;    // S is 30% faster than forward
+
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const lobby = document.getElementById('lobby');
+const nameInput = document.getElementById('name-input');
+const joinBtn = document.getElementById('join-btn');
+const playerCountEl = document.getElementById('player-count');
+
+// ── resize ────────────────────────────────────────────────────────────────────
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ── fetch config ──────────────────────────────────────────────────────────────
+async function loadConfig() {
+  const res = await fetch('/config');
+  const cfg = await res.json();
+  ARENA_W      = cfg.arenaWidth;
+  ARENA_H      = cfg.arenaHeight;
+  PLAYER_SIZE  = cfg.playerSize;
+  TICK_MS      = Math.round(1000 / cfg.tickRate);
+}
+
+// ── state ─────────────────────────────────────────────────────────────────────
+let ws = null;
+let myID = null;
+
+// Interpolation buffers: playerID → [{ts, x, y, angle}]
+const snapshots = {};
+const latestPlayers = {};
+
+// Local mouse position (screen coords).
+let mouseX = canvas.width / 2;
+let mouseY = canvas.height / 2;
+// Local facing angle — updated every mousemove for instant own-player response.
+let myAngle = 0;
+
+// ── notifications ─────────────────────────────────────────────────────────────
+function notify(text) {
+  const el = document.createElement('div');
+  el.className = 'notif';
+  el.textContent = text;
+  document.getElementById('notifications').appendChild(el);
+  setTimeout(() => el.remove(), 3100);
+}
+
+// ── WebSocket ─────────────────────────────────────────────────────────────────
+function connect(name) {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+  ws.addEventListener('open', () => {
+    ws.send(JSON.stringify({ type: 'name', name }));
+    startMoveTicker();
+  });
+
+  ws.addEventListener('message', (ev) => handleMessage(JSON.parse(ev.data)));
+  ws.addEventListener('close', () => notify('Disconnected from server'));
+}
+
+function handleMessage(msg) {
+  switch (msg.type) {
+    case 'welcome':
+      myID = msg.id;
+      break;
+
+    case 'state': {
+      const now = performance.now();
+      const players = msg.players || [];
+      const seen = new Set();
+      for (const p of players) {
+        seen.add(p.id);
+        latestPlayers[p.id] = p;
+        if (!snapshots[p.id]) snapshots[p.id] = [];
+        snapshots[p.id].push({ ts: now, x: p.x, y: p.y, angle: p.angle });
+        // Keep only last ~300ms.
+        const cutoff = now - 300;
+        while (snapshots[p.id].length > 1 && snapshots[p.id][0].ts < cutoff) {
+          snapshots[p.id].shift();
+        }
+      }
+      for (const id of Object.keys(latestPlayers)) {
+        if (!seen.has(id)) { delete latestPlayers[id]; delete snapshots[id]; }
+      }
+      playerCountEl.textContent = players.length;
+      break;
+    }
+
+    case 'joined': notify(`${msg.name} dołączył`); break;
+    case 'left':   notify(`${msg.name} wyszedł`);  break;
+  }
+}
+
+// ── input ─────────────────────────────────────────────────────────────────────
+const keys = {};
+const MOVE_KEYS = new Set(['KeyW','KeyS','KeyA','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight']);
+
+document.addEventListener('keydown', (e) => { if (MOVE_KEYS.has(e.code)) keys[e.code] = true; });
+document.addEventListener('keyup',   (e) => { keys[e.code] = false; });
+
+canvas.addEventListener('mousemove', (e) => {
+  mouseX = e.clientX;
+  mouseY = e.clientY;
+  updateMyAngle();
+});
+
+function updateMyAngle() {
+  const p = latestPlayers[myID];
+  if (!p) return;
+  const interp = interpolate(myID);
+  const px = interp ? interp.x : p.x;
+  const py = interp ? interp.y : p.y;
+  const { sx, sy } = toScreen(px, py);
+  myAngle = Math.atan2(mouseY - sy, mouseX - sx);
+}
+
+// Compute (dx, dy) for current key state relative to mouse facing angle.
+// Returns null if no movement keys are pressed.
+function computeMovement(angle) {
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  // Forward = toward mouse.
+  const fwdX = cos,  fwdY = sin;
+  // Right   = 90° clockwise from forward.
+  const rgtX = -sin, rgtY = cos;
+
+  const w = keys['KeyW'] || keys['ArrowUp'];
+  const s = keys['KeyS'] || keys['ArrowDown'];
+  const a = keys['KeyA'] || keys['ArrowLeft'];
+  const d = keys['KeyD'] || keys['ArrowRight'];
+
+  if (!w && !s && !a && !d) return null;
+
+  let dx = 0, dy = 0;
+  if (w) { dx += fwdX;        dy += fwdY; }
+  if (s) { dx -= fwdX;        dy -= fwdY; }
+  if (a) { dx -= rgtX;        dy -= rgtY; }
+  if (d) { dx += rgtX;        dy += rgtY; }
+
+  // Normalize to unit vector.
+  const len = Math.sqrt(dx * dx + dy * dy);
+  if (len === 0) return null;
+  dx /= len; dy /= len;
+
+  // Apply S speed boost when backward is pressed without forward.
+  if (s && !w) { dx *= BACK_MULT; dy *= BACK_MULT; }
+
+  return { dx, dy };
+}
+
+// Send move/aim messages at tick rate.
+function startMoveTicker() {
+  setInterval(() => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    updateMyAngle();
+    const mv = computeMovement(myAngle);
+    if (mv) {
+      ws.send(JSON.stringify({ type: 'move', dx: mv.dx, dy: mv.dy, angle: myAngle }));
+    } else {
+      ws.send(JSON.stringify({ type: 'aim', angle: myAngle }));
+    }
+  }, TICK_MS);
+}
+
+// ── interpolation ─────────────────────────────────────────────────────────────
+function interpolate(id) {
+  const snaps = snapshots[id];
+  if (!snaps || snaps.length === 0) return null;
+
+  const renderTime = performance.now() - INTERP_DELAY;
+
+  if (snaps.length === 1) return { x: snaps[0].x, y: snaps[0].y, angle: snaps[0].angle };
+
+  let a = snaps[0], b = snaps[snaps.length - 1];
+  for (let i = 0; i < snaps.length - 1; i++) {
+    if (snaps[i].ts <= renderTime && renderTime <= snaps[i + 1].ts) {
+      a = snaps[i]; b = snaps[i + 1]; break;
+    }
+  }
+
+  if (renderTime <= a.ts) return { x: a.x, y: a.y, angle: a.angle };
+  if (renderTime >= b.ts) return { x: b.x, y: b.y, angle: b.angle };
+
+  const t = (renderTime - a.ts) / (b.ts - a.ts);
+  // Angle lerp — handle wrap-around.
+  let da = b.angle - a.angle;
+  if (da >  Math.PI) da -= 2 * Math.PI;
+  if (da < -Math.PI) da += 2 * Math.PI;
+
+  return {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    angle: a.angle + da * t,
+  };
+}
+
+// ── rendering ─────────────────────────────────────────────────────────────────
+const GRID_COLOR = 'rgba(255,255,255,0.04)';
+const GRID_STEP = 60;
+const BG_COLOR = '#1a1a2e';
+
+function toScreen(ax, ay) {
+  const offX = (canvas.width  - ARENA_W) / 2;
+  const offY = (canvas.height - ARENA_H) / 2;
+  return { sx: ax + offX, sy: ay + offY };
+}
+
+function drawGrid() {
+  ctx.strokeStyle = GRID_COLOR;
+  ctx.lineWidth = 1;
+  const { sx: x0, sy: y0 } = toScreen(0, 0);
+  const { sx: x1, sy: y1 } = toScreen(ARENA_W, ARENA_H);
+  for (let x = 0; x <= ARENA_W; x += GRID_STEP) {
+    const sx = x0 + x;
+    ctx.beginPath(); ctx.moveTo(sx, y0); ctx.lineTo(sx, y1); ctx.stroke();
+  }
+  for (let y = 0; y <= ARENA_H; y += GRID_STEP) {
+    const sy = y0 + y;
+    ctx.beginPath(); ctx.moveTo(x0, sy); ctx.lineTo(x1, sy); ctx.stroke();
+  }
+}
+
+function drawArenaBackground() {
+  const { sx: x0, sy: y0 } = toScreen(0, 0);
+  ctx.fillStyle = '#16213e';
+  ctx.fillRect(x0, y0, ARENA_W, ARENA_H);
+  ctx.strokeStyle = '#0f3460';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x0, y0, ARENA_W, ARENA_H);
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawPlayer(p, ix, iy, angle) {
+  const isMe = p.id === myID;
+  const half = PLAYER_SIZE / 2;
+  const { sx, sy } = toScreen(ix, iy);
+
+  ctx.save();
+
+  if (isMe) {
+    ctx.shadowColor = p.color;
+    ctx.shadowBlur = 18;
+  }
+
+  // Body.
+  roundRect(sx - half, sy - half, PLAYER_SIZE, PLAYER_SIZE, 6);
+  ctx.fillStyle = p.color;
+  ctx.fill();
+  if (isMe) {
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  // Gun barrel — extends from center toward facing direction.
+  ctx.shadowBlur = 0;
+  ctx.translate(sx, sy);
+  ctx.rotate(angle);
+  const barrelStart = half - 2;
+  const barrelEnd   = half + 10;
+  const barrelW     = 4;
+  ctx.fillStyle = isMe ? '#ffffff' : 'rgba(255,255,255,0.6)';
+  ctx.beginPath();
+  ctx.rect(barrelStart, -barrelW / 2, barrelEnd - barrelStart, barrelW);
+  ctx.fill();
+
+  ctx.restore();
+
+  // Name label.
+  ctx.font = '11px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.fillStyle = isMe ? '#fff' : '#ccc';
+  ctx.fillText(p.name, sx, sy - half - 3);
+}
+
+function frame() {
+  ctx.fillStyle = BG_COLOR;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  drawArenaBackground();
+  drawGrid();
+
+  for (const [id, p] of Object.entries(latestPlayers)) {
+    const interp = interpolate(id);
+    const ix = interp ? interp.x : p.x;
+    const iy = interp ? interp.y : p.y;
+    // Own player uses local mouse angle for instant visual feedback.
+    const angle = (id === myID) ? myAngle : (interp ? interp.angle : p.angle);
+    drawPlayer(p, ix, iy, angle);
+  }
+
+  requestAnimationFrame(frame);
+}
+
+// ── lobby ─────────────────────────────────────────────────────────────────────
+async function join() {
+  joinBtn.disabled = true;
+  await loadConfig();
+  const name = nameInput.value.trim() || 'Anonymous';
+  lobby.style.display = 'none';
+  connect(name);
+}
+
+joinBtn.addEventListener('click', join);
+nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') join(); });
+
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

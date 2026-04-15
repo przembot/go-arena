@@ -2,6 +2,9 @@
 
 Real-time multiplayer 2D arena shooter in the browser. Built with Go + WebSockets + vanilla JS canvas.
 
+https://github.com/user-attachments/assets/789c1bc8-39c3-44e6-9c14-0bd4c6ae2b16
+
+
 ## Stack
 
 - Go — HTTP server, WebSocket hub, game loop

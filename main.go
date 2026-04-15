@@ -52,12 +52,16 @@ func main() {
 	http.HandleFunc("/config", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
-			"arenaWidth":  game.ArenaWidth,
-			"arenaHeight": game.ArenaHeight,
-			"playerSize":  game.PlayerSize,
-			"playerSpeed": game.PlayerSpeed,
-			"tickRate":    game.TickRate,
-			"maxPlayers":  game.MaxPlayers,
+			"arenaWidth":      game.ArenaWidth,
+			"arenaHeight":     game.ArenaHeight,
+			"playerSize":      game.PlayerSize,
+			"playerSpeed":     game.PlayerSpeed,
+			"tickRate":        game.TickRate,
+			"maxPlayers":      game.MaxPlayers,
+			"projectileSize":  game.ProjectileSize,
+			"startingHP":      game.StartingHP,
+			"respawnTimeSec":  game.RespawnTimeSec,
+			"shootCooldownMs": game.ShootCooldown.Milliseconds(),
 		})
 	})
 

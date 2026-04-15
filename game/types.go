@@ -1,5 +1,7 @@
 package game
 
+import "time"
+
 const (
 	ArenaWidth  = 1200
 	ArenaHeight = 800
@@ -7,6 +9,12 @@ const (
 	PlayerSpeed = 5.0
 	TickRate    = 20
 	MaxPlayers  = 20
+
+	ProjectileSpeed  = 12.0
+	ProjectileSize   = 6
+	ShootCooldown    = 300 * time.Millisecond
+	StartingHP       = 3
+	RespawnTimeSec   = 3
 )
 
 var Colors = []string{
@@ -16,12 +24,23 @@ var Colors = []string{
 }
 
 type Player struct {
-	ID    string  `json:"id"`
-	X     float64 `json:"x"`
-	Y     float64 `json:"y"`
-	Color string  `json:"color"`
-	Name  string  `json:"name"`
-	HP    int     `json:"hp"`
-	Score int     `json:"score"`
-	Angle float64 `json:"angle"` // facing angle in radians
+	ID        string  `json:"id"`
+	X         float64 `json:"x"`
+	Y         float64 `json:"y"`
+	Color     string  `json:"color"`
+	Name      string  `json:"name"`
+	HP        int     `json:"hp"`
+	Score     int     `json:"score"`
+	Angle     float64 `json:"angle"`
+	Dead      bool    `json:"dead,omitempty"`
+	RespawnAt int64   `json:"respawnAt,omitempty"` // unix ms
+}
+
+type Projectile struct {
+	ID      string  `json:"id"`
+	OwnerID string  `json:"ownerId"`
+	X       float64 `json:"x"`
+	Y       float64 `json:"y"`
+	DX      float64 `json:"dx"`
+	DY      float64 `json:"dy"`
 }

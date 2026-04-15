@@ -4,19 +4,19 @@ package game
 type ClientMessage struct {
 	Type  string  `json:"type"`
 	Name  string  `json:"name,omitempty"`
-	Dx    float64 `json:"dx"`    // normalized move vector x (magnitude ≤ 1.3)
-	Dy    float64 `json:"dy"`    // normalized move vector y (magnitude ≤ 1.3)
-	Angle float64 `json:"angle"` // facing angle in radians (cursor direction)
+	Dx    float64 `json:"dx"`
+	Dy    float64 `json:"dy"`
+	Angle float64 `json:"angle"`
 }
 
 // ServerMessage is sent from server to browser.
 type ServerMessage struct {
-	Type        string    `json:"type"`
-	Players     []Player  `json:"players,omitempty"`
-	Projectiles []struct{} `json:"projectiles,omitempty"`
-	ID          string    `json:"id,omitempty"`
-	Color       string    `json:"color,omitempty"`
-	Name        string    `json:"name,omitempty"`
+	Type        string       `json:"type"`
+	Players     []Player     `json:"players,omitempty"`
+	Projectiles []Projectile `json:"projectiles,omitempty"`
+	ID          string       `json:"id,omitempty"`
+	Color       string       `json:"color,omitempty"`
+	Name        string       `json:"name,omitempty"`
 }
 
 // InputEvent carries a parsed client message together with the sender's ID.
